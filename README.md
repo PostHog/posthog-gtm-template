@@ -30,14 +30,21 @@ Find your project API key in [your project settings](https://us.posthog.com/sett
 
 ## Reverse proxies and self-hosted instances
 
-The template can only inject a script from a URL declared in its permissions, and Google requires those URLs to be fixed. The template therefore ships with the two PostHog Cloud asset hosts only.
+The template can only inject a script from a URL declared in its permissions. It ships with the two PostHog Cloud asset hosts, so a [reverse proxy](https://posthog.com/docs/advanced/proxy) or self-hosted origin needs one permission added in your container.
 
-If you use a [reverse proxy](https://posthog.com/docs/advanced/proxy) or self-host:
+To load the SDK through your proxy, with no Custom HTML tag:
 
-1. Load the SDK yourself with a Custom HTML tag that contains the [PostHog snippet](https://posthog.com/docs/libraries/js).
-2. In the Initialize tag, set **Region** to **Custom host** and enter your origin.
+1. Open the template in **Templates > Tag Templates**, go to **Permissions > Injects scripts**, and add `https://<your proxy>/static/array.js`.
+2. In the Initialize tag, set **Region** to **Custom host**, enter your origin, and keep **Load the SDK** checked.
+3. Set **UI host** to the PostHog app for your project, `https://us.posthog.com` or `https://eu.posthog.com`, so toolbar and SDK links point at PostHog rather than at your proxy.
+
+Editing the permission makes the template a local copy, so it stops receiving gallery updates. To stay on the gallery version, load the [PostHog snippet](https://posthog.com/docs/libraries/js) with a Custom HTML tag instead. With **Custom host** selected and no permission for it, the Initialize tag uses the snippet already on the page.
 
 Every other tag type works against any host.
+
+## Sending your own page views
+
+To send `$pageview` from your own data layer event, turn off **Capture pageviews automatically** and fire a Capture event tag named `$pageview`. Set **Capture page leave** to **Always**: the SDK sends `$pageleave` only alongside automatic page views by default, and bounce rate, session duration, and scroll depth need it.
 
 ## Consent
 

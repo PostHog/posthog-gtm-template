@@ -122,7 +122,22 @@ ___TEMPLATE_PARAMETERS___
             "type": "NON_EMPTY"
           }
         ],
-        "help": "Full origin, for example <code>https://ph.example.com</code>. This template cannot load the SDK from a custom host, because Google Tag Manager requires script URLs to be declared up front. Load the SDK with a Custom HTML tag and leave <b>Load the SDK</b> unchecked.",
+        "help": "Full origin, for example <code>https://ph.example.com</code>. Events go to this host. To load the SDK from it too, check <b>Load the SDK</b> and add <code>https://ph.example.com/static/array.js</code> to this template's <b>Injects scripts</b> permission.",
+        "enablingConditions": [
+          {
+            "paramName": "region",
+            "paramValue": "custom",
+            "type": "EQUALS"
+          }
+        ]
+      },
+      {
+        "type": "TEXT",
+        "name": "uiHost",
+        "displayName": "UI host",
+        "simpleValueType": true,
+        "defaultValue": "https://us.posthog.com",
+        "help": "The PostHog app your project lives in: <code>https://us.posthog.com</code> or <code>https://eu.posthog.com</code>. With a reverse proxy, links from the toolbar and the SDK point here instead of at the proxy.",
         "enablingConditions": [
           {
             "paramName": "region",
@@ -134,17 +149,10 @@ ___TEMPLATE_PARAMETERS___
       {
         "type": "CHECKBOX",
         "name": "loadSdk",
-        "checkboxText": "Load the SDK from PostHog",
+        "checkboxText": "Load the SDK",
         "simpleValueType": true,
         "defaultValue": true,
-        "help": "Leave this on unless the PostHog snippet is already on the page. Only available for US and EU Cloud.",
-        "enablingConditions": [
-          {
-            "paramName": "region",
-            "paramValue": "custom",
-            "type": "NOT_EQUALS"
-          }
-        ]
+        "help": "Loads <code>array.js</code> from PostHog Cloud, or from the custom host. A custom host must be in this template's <b>Injects scripts</b> permission; without it, the tag uses a PostHog snippet already on the page. Uncheck this if a Custom HTML tag loads the snippet."
       }
     ],
     "enablingConditions": [
@@ -183,6 +191,29 @@ ___TEMPLATE_PARAMETERS___
         "simpleValueType": true,
         "defaultValue": true,
         "help": "Turn this off if you would rather fire a Capture event tag named <code>$pageview</code> on your own trigger."
+      },
+      {
+        "type": "SELECT",
+        "name": "capturePageleave",
+        "displayName": "Capture page leave",
+        "macrosInSelect": false,
+        "selectItems": [
+          {
+            "value": "if_capture_pageview",
+            "displayValue": "Only with automatic pageviews (SDK default)"
+          },
+          {
+            "value": "true",
+            "displayValue": "Always"
+          },
+          {
+            "value": "false",
+            "displayValue": "Never"
+          }
+        ],
+        "simpleValueType": true,
+        "defaultValue": "if_capture_pageview",
+        "help": "<code>$pageleave</code> drives bounce rate, session duration, and scroll depth. If you send <code>$pageview</code> from your own Capture event tag, choose <b>Always</b>."
       },
       {
         "type": "CHECKBOX",
@@ -412,12 +443,38 @@ const tableToObject = function(rows) {
   return makeTableMap(rows || [], 'key', 'value') || {};
 };
 
+// Strips trailing slashes so '<host>/' and '<host>' build the same URLs.
+const trimHost = function(host) {
+  let h = host || '';
+  while (h.length > 0 && h.charAt(h.length - 1) === '/') {
+    h = h.substring(0, h.length - 1);
+  }
+  return h;
+};
+
 const apiHost = function() {
   if (data.region === 'custom') {
-    return data.customHost;
+    return trimHost(data.customHost);
   }
   return CLOUD_HOSTS[data.region].api;
 };
+
+const scriptUrl = function() {
+  if (data.region === 'custom') {
+    return trimHost(data.customHost) + '/static/array.js';
+  }
+  return CLOUD_HOSTS[data.region].assets + '/static/array.js';
+};
+
+// True when the snippet stub or the loaded SDK is on the page. It checks
+// posthog.init, a function, because copyFromWindow cannot copy the loaded
+// SDK object itself: copyFromWindow('posthog') returns undefined once
+// array.js has replaced the snippet stub.
+const sdkPresent = function() {
+  return !!copyFromWindow('posthog.init');
+};
+
+const PAGELEAVE = {'true': true, 'false': false, 'if_capture_pageview': 'if_capture_pageview'};
 
 const initPostHog = function() {
   const config = {
@@ -429,6 +486,12 @@ const initPostHog = function() {
     person_profiles: data.personProfiles,
     opt_out_capturing_by_default: data.optOutByDefault
   };
+  if (data.region === 'custom' && data.uiHost) {
+    config.ui_host = trimHost(data.uiHost);
+  }
+  if (data.capturePageleave && PAGELEAVE[data.capturePageleave] !== undefined) {
+    config.capture_pageleave = PAGELEAVE[data.capturePageleave];
+  }
 
   callInWindow('posthog.init', data.projectToken, config);
   log('initialized against ' + config.api_host);
@@ -436,26 +499,31 @@ const initPostHog = function() {
 };
 
 const runInit = function() {
-  if (data.region === 'custom' || !data.loadSdk) {
-    // The SDK is loaded elsewhere, so wait for it rather than injecting a script.
-    if (!copyFromWindow('posthog')) {
+  if (!data.loadSdk) {
+    // A Custom HTML tag loads the snippet, so wait for it rather than injecting a script.
+    if (!sdkPresent()) {
       return fail('posthog is not on the page. Load the PostHog snippet with a Custom HTML tag first.');
     }
     return initPostHog();
   }
 
-  const scriptUrl = CLOUD_HOSTS[data.region].assets + '/static/array.js';
-  if (!queryPermission('inject_script', scriptUrl)) {
-    return fail('No permission to inject ' + scriptUrl);
+  const url = scriptUrl();
+  if (!queryPermission('inject_script', url)) {
+    // A custom host that is not in the permission falls back to a snippet on the page.
+    if (data.region === 'custom' && sdkPresent()) {
+      log('no permission to inject ' + url + '; using the PostHog snippet already on the page');
+      return initPostHog();
+    }
+    return fail('No permission to inject ' + url + '. Add it to the Injects scripts permission of this template.');
   }
 
-  injectScript(scriptUrl, initPostHog, function() {
-    fail('Failed to load ' + scriptUrl);
+  injectScript(url, initPostHog, function() {
+    fail('Failed to load ' + url);
   }, 'posthog');
 };
 
 const runCommand = function() {
-  if (!copyFromWindow('posthog')) {
+  if (!sdkPresent()) {
     return fail('posthog is not on the page yet. Set the Initialize PostHog tag as the setup tag of this tag.');
   }
 
@@ -550,23 +618,8 @@ ___WEB_PERMISSIONS___
                   {"type": 1, "string": "execute"}
                 ],
                 "mapValue": [
-                  {"type": 1, "string": "posthog"},
-                  {"type": 8, "boolean": true},
-                  {"type": 8, "boolean": false},
-                  {"type": 8, "boolean": false}
-                ]
-              },
-              {
-                "type": 3,
-                "mapKey": [
-                  {"type": 1, "string": "key"},
-                  {"type": 1, "string": "read"},
-                  {"type": 1, "string": "write"},
-                  {"type": 1, "string": "execute"}
-                ],
-                "mapValue": [
                   {"type": 1, "string": "posthog.init"},
-                  {"type": 8, "boolean": false},
+                  {"type": 8, "boolean": true},
                   {"type": 8, "boolean": false},
                   {"type": 8, "boolean": true}
                 ]
@@ -972,6 +1025,168 @@ scenarios:
     assertApi('callInWindow').wasNotCalled();
     assertApi('gtmOnFailure').wasCalled();
     assertApi('gtmOnSuccess').wasNotCalled();
+
+- name: A command tag runs once the SDK has loaded
+  code: |-
+    // Once array.js loads, copyFromWindow cannot copy window.posthog itself,
+    // but posthog.init is still a function it can copy.
+    const mockData = {
+      tagType: 'capture',
+      eventName: 'signup completed'
+    };
+
+    mock('copyFromWindow', function(key) {
+      return key === 'posthog.init' ? function() {} : undefined;
+    });
+
+    let path;
+    mock('callInWindow', function(p) {
+      path = p;
+    });
+
+    runCode(mockData);
+
+    assertThat(path).isEqualTo('posthog.capture');
+    assertApi('gtmOnSuccess').wasCalled();
+
+- name: A command tag runs while only the snippet stub is on the page
+  code: |-
+    // Before array.js loads, window.posthog is the snippet stub. posthog.__loaded
+    // is not set yet, but posthog.init is a stub function, and the SDK replays
+    // calls made on the stub once it loads.
+    const mockData = {
+      tagType: 'capture',
+      eventName: '$pageview'
+    };
+
+    mock('copyFromWindow', function(key) {
+      if (key === 'posthog.init') return function() {};
+      return undefined;
+    });
+
+    let path;
+    mock('callInWindow', function(p) {
+      path = p;
+    });
+
+    runCode(mockData);
+
+    assertThat(path).isEqualTo('posthog.capture');
+    assertApi('gtmOnSuccess').wasCalled();
+
+- name: Init on a custom host loads the SDK from that host when permitted
+  code: |-
+    const mockData = {
+      tagType: 'init',
+      projectToken: 'phc_test',
+      region: 'custom',
+      customHost: 'https://ph.example.com/',
+      uiHost: 'https://us.posthog.com',
+      loadSdk: true,
+      personProfiles: 'identified_only'
+    };
+
+    mock('queryPermission', function(permission, url) {
+      return permission === 'inject_script' && url === 'https://ph.example.com/static/array.js';
+    });
+
+    let injectedUrl;
+    mock('injectScript', function(url, onSuccess) {
+      injectedUrl = url;
+      onSuccess();
+    });
+
+    let config;
+    mock('callInWindow', function(path, token, cfg) {
+      config = cfg;
+    });
+
+    runCode(mockData);
+
+    assertThat(injectedUrl).isEqualTo('https://ph.example.com/static/array.js');
+    assertThat(config.api_host).isEqualTo('https://ph.example.com');
+    assertThat(config.ui_host).isEqualTo('https://us.posthog.com');
+    assertApi('gtmOnSuccess').wasCalled();
+
+- name: Init on a custom host without the permission uses the snippet on the page
+  code: |-
+    const mockData = {
+      tagType: 'init',
+      projectToken: 'phc_test',
+      region: 'custom',
+      customHost: 'https://ph.example.com',
+      loadSdk: true,
+      personProfiles: 'identified_only'
+    };
+
+    mock('queryPermission', function() {
+      return false;
+    });
+    mock('copyFromWindow', function(key) {
+      return key === 'posthog.init' ? function() {} : undefined;
+    });
+
+    let apiHost;
+    mock('callInWindow', function(path, token, config) {
+      apiHost = config.api_host;
+    });
+
+    runCode(mockData);
+
+    assertApi('injectScript').wasNotCalled();
+    assertThat(apiHost).isEqualTo('https://ph.example.com');
+    assertApi('gtmOnSuccess').wasCalled();
+
+- name: Init on a custom host without the permission or a snippet fails
+  code: |-
+    const mockData = {
+      tagType: 'init',
+      projectToken: 'phc_test',
+      region: 'custom',
+      customHost: 'https://ph.example.com',
+      loadSdk: true,
+      personProfiles: 'identified_only'
+    };
+
+    mock('queryPermission', function() {
+      return false;
+    });
+    mock('copyFromWindow', function(key) {
+      return undefined;
+    });
+
+    runCode(mockData);
+
+    assertApi('injectScript').wasNotCalled();
+    assertApi('gtmOnFailure').wasCalled();
+    assertApi('gtmOnSuccess').wasNotCalled();
+
+- name: Capture page leave Always turns page leave capture on
+  code: |-
+    const mockData = {
+      tagType: 'init',
+      projectToken: 'phc_test',
+      region: 'us',
+      loadSdk: true,
+      capturePageview: false,
+      capturePageleave: 'true',
+      personProfiles: 'identified_only'
+    };
+
+    mock('injectScript', function(url, onSuccess) {
+      onSuccess();
+    });
+
+    let config;
+    mock('callInWindow', function(path, token, cfg) {
+      config = cfg;
+    });
+
+    runCode(mockData);
+
+    assertThat(config.capture_pageview).isEqualTo(false);
+    assertThat(config.capture_pageleave).isEqualTo(true);
+    assertThat(config.ui_host).isUndefined();
 
 
 ___NOTES___
