@@ -424,11 +424,15 @@ const initPostHog = function() {
     api_host: apiHost(),
     defaults: data.defaults,
     autocapture: data.autocapture,
-    capture_pageview: data.capturePageview,
     disable_session_recording: !data.sessionRecording,
     person_profiles: data.personProfiles,
     opt_out_capturing_by_default: data.optOutByDefault
   };
+  // When checked, leave capture_pageview to the pinned defaults: from 2025-05-24 they
+  // also capture client-side route changes ('history_change'), which true would override.
+  if (data.capturePageview === false) {
+    config.capture_pageview = false;
+  }
 
   callInWindow('posthog.init', data.projectToken, config);
   log('initialized against ' + config.api_host);
@@ -731,7 +735,33 @@ scenarios:
     assertThat(initArgs.token).isEqualTo('phc_test');
     assertThat(initArgs.config.api_host).isEqualTo('https://us.i.posthog.com');
     assertThat(initArgs.config.person_profiles).isEqualTo('identified_only');
+    assertThat(initArgs.config.capture_pageview).isUndefined();
     assertApi('gtmOnSuccess').wasCalled();
+
+- name: Init turns off automatic pageviews when the box is unchecked
+  code: |-
+    const mockData = {
+      tagType: 'init',
+      projectToken: 'phc_test',
+      region: 'us',
+      loadSdk: true,
+      defaults: '2025-05-24',
+      capturePageview: false,
+      personProfiles: 'identified_only'
+    };
+
+    mock('injectScript', function(url, onSuccess) {
+      onSuccess();
+    });
+
+    let initConfig;
+    mock('callInWindow', function(path, token, config) {
+      initConfig = config;
+    });
+
+    runCode(mockData);
+
+    assertThat(initConfig.capture_pageview).isFalse();
 
 - name: Init uses the EU host when the EU region is selected
   code: |-
